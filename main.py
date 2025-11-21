@@ -6,6 +6,7 @@ import time
 from random import randint
 import logging
 import asyncio
+from argparse import ArgumentParser
 
 import aiohttp
 import pandas as pd
@@ -32,7 +33,7 @@ if IS_DEBUG:
     SLEEP_TIME_SEC = 2
 
 
-logger = logging.getLogger("energy_analysis")
+logger = logging.getLogger(name="energy_analysis")
 log_level = logging.INFO
 
 if IS_DEBUG:
@@ -40,7 +41,7 @@ if IS_DEBUG:
 logger.setLevel(log_level)
 ch = logging.StreamHandler()
 ch.setLevel(log_level)
-formatter = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
+formatter = logging.Formatter('%(asctime)s [%(levelname)s] %(message)s')
 ch.setFormatter(formatter)
 logger.addHandler(ch)
 
@@ -157,7 +158,18 @@ def live_graph():
 
         plt.draw()
         plt.pause(1)
-        plt.savefig(f"live_forecast_data_{current_time.strftime('%H%M%S')}.png")
+
+
+def cli_args_parse():
+    parser = ArgumentParser(
+        prog="energy_analysis",
+        description="Download UK energy forcast data and generate visualization graphs"
+    )
+    parser.add_argument("--live", action="store_true", help="run live graph only")
+    args = parser.parse_args()
+    if args == None:
+        return None
+    return args
 
 
 def get_random_date_str() -> str:
@@ -165,8 +177,18 @@ def get_random_date_str() -> str:
     return f"2025-11-{day}"
 
 def main():
+    args = cli_args_parse()
+    if args is None:
+        logger.error("could not parse arguments")
+        return
+    logger.debug(f"args: {args}")
+
     settlement_date_str = get_random_date_str()
     settlement_date: datetime = datetime.strptime(settlement_date_str, DATE_FORMAT)
+
+    if args.live:
+        logger.info("starting live graph. This will continue to update until is killed")
+        live_graph()
 
     if IS_DEBUG and os.path.isfile(DATA_FILE):
         logger.debug("reading data from cache")
@@ -179,9 +201,6 @@ def main():
     df = clean_data(df)
     logger.info("generating forecast graph for Indicated Inbalance")
     make_forecast_graph(df, settlement_date_str)
-
-    logger.info("starting live graph")
-    live_graph()
 
 
 if __name__ == "__main__":

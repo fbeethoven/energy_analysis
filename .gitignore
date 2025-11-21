@@ -9,4 +9,5 @@ wheels/
 # Virtual environments
 .venv
 
+cache_data.csv
 .ipynb_checkpoints/
