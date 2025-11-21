@@ -25,11 +25,8 @@ API_BASE_URL = "https://data.elexon.co.uk/bmrs/api/v1"
 API_FORCAST_DAY_AHEAD = API_BASE_URL + "/forecast/indicated/day-ahead/evolution"
 # https://bmrs.elexon.co.uk/api-documentation/endpoint/forecast/generation/wind-and-solar/day-ahead
 API_WIND_SOLAR_FORECAST = API_BASE_URL + "/forecast/generation/wind-and-solar/day-ahead"
-#?from=2025-11-15&to=2025-11-15&settlementPeriodFrom=1&settlementPeriodTo=48&processType=day%20ahead&format=csv"
-
 # https://bmrs.elexon.co.uk/api-documentation/endpoint/generation/actual/per-type/wind-and-solar
 API_WIND_SOLAR_ACTUAL = API_BASE_URL + "/generation/actual/per-type/wind-and-solar"
-#?from=2025-11-14&to=2025-11-15&settlementPeriodFrom=47&settlementPeriodTo=46&format=csv"
 
 
 DATE_FORMAT = "%Y-%m-%d"
@@ -288,6 +285,25 @@ def wind_solar_energy_analysis(settlement_date_str: str, settlement_date: dateti
         df_solar_actual,
         "solar_forecast_vs_actual",
         f"Solar forecast vs Actual for {settlement_date_str}",
+    )
+
+    logger.debug("generate graphs and table for wind")
+
+    df_wind_offshore_forecast = df_forecast[df_forecast["PsrType"] == "Wind Offshore"]
+    df_wind_onshore_forecast = df_forecast[df_forecast["PsrType"] == "Wind Onshore"]
+    df_wind_forecast = pd.merge(df_wind_offshore_forecast, df_wind_onshore_forecast, on="StartTime")
+    df_wind_forecast["Quantity"] = df_wind_forecast.Quantity_x + df_wind_forecast.Quantity_y
+
+    df_wind_offshore_actual = df_actual[df_actual["PsrType"] == "Wind Offshore"]
+    df_wind_onshore_actual = df_actual[df_actual["PsrType"] == "Wind Onshore"]
+    df_wind_actual = pd.merge(df_wind_offshore_actual, df_wind_onshore_actual, on="StartTime")
+    df_wind_actual["Quantity"] = df_wind_actual.Quantity_x + df_wind_actual.Quantity_y
+
+    generate_and_save_difference_table_and_graph(
+        df_wind_forecast,
+        df_wind_actual,
+        "wind_forecast_vs_actual",
+        f"Wind forecast vs Actual for {settlement_date_str}",
     )
 
 
