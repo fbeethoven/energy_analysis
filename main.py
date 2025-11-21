@@ -1,0 +1,188 @@
+import os
+from io import StringIO
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+import time
+from random import randint
+import logging
+import asyncio
+
+import aiohttp
+import pandas as pd
+import matplotlib
+matplotlib.use("TkAgg")
+import matplotlib.pyplot as plt
+plt.style.use("seaborn-v0_8")
+plt.rcParams['figure.facecolor'] = (.95, .95, .95, 1)
+
+
+IS_DEBUG: bool = os.environ.get("DEBUG", "False") == "True"
+
+API_BASE_URL = "https://data.elexon.co.uk/bmrs/api/v1"
+# https://bmrs.elexon.co.uk/api-documentation/endpoint/forecast/indicated/day-ahead/evolution
+API_FORCAST_DAY_AHEAD = API_BASE_URL + "/forecast/indicated/day-ahead/evolution"
+# https://bmrs.elexon.co.uk/api-documentation/endpoint/forecast/generation/wind-and-solar/day-ahead
+# https://bmrs.elexon.co.uk/api-documentation/endpoint/generation/actual/per-type/wind-and-solar
+
+DATE_FORMAT = "%Y-%m-%d"
+DATA_FILE = "cache_data.csv"
+
+SLEEP_TIME_SEC = 30 * 60
+if IS_DEBUG:
+    SLEEP_TIME_SEC = 2
+
+
+logger = logging.getLogger("energy_analysis")
+log_level = logging.INFO
+
+if IS_DEBUG:
+    log_level = logging.DEBUG
+logger.setLevel(log_level)
+ch = logging.StreamHandler()
+ch.setLevel(log_level)
+formatter = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
+ch.setFormatter(formatter)
+logger.addHandler(ch)
+
+
+async def fetch_url(session, url):
+    async with session.get(url) as response:
+        text = await response.text()
+        return url, response.status, text
+
+
+async def fetch_urls_async(urls):
+    async with aiohttp.ClientSession() as session:
+        tasks = [fetch_url(session, url) for url in urls]
+        results = await asyncio.gather(*tasks)
+        return results
+
+
+def get_data(settlement_date: datetime) -> pd.DataFrame:
+    date_prev_string: str =  (settlement_date - timedelta(days=1)).strftime(DATE_FORMAT)
+    req_queue = [(date_prev_string, 47), (date_prev_string, 48)]
+
+    date_string: str =  settlement_date.strftime(DATE_FORMAT)
+    req_queue += [(date_string, period) for period in range(1, 47)]
+
+    urls = []
+    for req_date, req_period in req_queue:
+        req_url = f"{API_FORCAST_DAY_AHEAD}?settlementDate={req_date}&settlementPeriod={req_period}&format=csv"
+        urls.append(req_url)
+    responses = asyncio.run(fetch_urls_async(urls))
+
+    results = []
+    for url, status_code, response_text in responses:
+        if status_code == 200:
+            data_csv = StringIO(response_text)
+            results.append(pd.read_csv(data_csv))
+        else:
+            logger.error(f"failed to fetch data from {url}")
+
+    df = pd.concat(results, ignore_index=True)
+    df = df.dropna(subset=["IndicatedImbalance"])
+    return df
+
+
+def clean_data(df: pd.DataFrame) -> pd.DataFrame:
+    df = df.dropna(subset=["IndicatedImbalance"])
+
+    df.PublishTime = pd.to_datetime(df.PublishTime).dt.tz_convert("Europe/Berlin")
+    df.StartTime = pd.to_datetime(df.StartTime).dt.tz_convert("Europe/Berlin")
+    return df
+
+
+def get_most_recent_forecast(df) -> pd.DataFrame:
+    df_sorted = df.sort_values(by=["StartTime", "PublishTime"], ascending=[True, False])
+    df_latest = df_sorted.drop_duplicates(subset="StartTime", keep="first")
+    return df_latest
+
+
+def make_forecast_graph(df: pd.DataFrame, settlement_date: str) -> None:
+    df_latest = get_most_recent_forecast(df)
+
+    plt.scatter(df.StartTime, df.IndicatedImbalance, s=10, alpha=.8)
+    plt.plot(df_latest.StartTime, df_latest.IndicatedImbalance, color="red", label="most recent forecast")
+
+    plt.title(f"Indicated Imbalance for {settlement_date}")
+    plt.xlabel("Settlement Period (intervals of 30 min)")
+    plt.ylabel("Indicated Imbalance (MWh)")
+    plt.grid(True)
+    plt.legend()
+    plt.savefig("forecast_data.png")
+    plt.show()
+
+
+def live_graph():
+    plt.ion()
+
+    current_time = datetime.now(tz=ZoneInfo("Europe/Berlin"))
+    df = get_data(datetime.now())
+    df = clean_data(df)
+    df_complete = df
+    half_hour = timedelta(seconds = 30*60)
+    if IS_DEBUG:
+        current_time -= timedelta(seconds = 5*60*60)
+        df = df_complete[df_complete.PublishTime < current_time]
+
+    df_latest = get_most_recent_forecast(df)
+
+    previous_forecast, = plt.plot(
+        df_latest.StartTime, df_latest.IndicatedImbalance, color="red", alpha=0.3, label="previous forecast")
+    latest_forecast, = plt.plot(
+        df_latest.StartTime, df_latest.IndicatedImbalance, color="red", label="most recent forecast")
+
+    plt.title(f"Indicated Imbalance for today")
+    plt.xlabel("Settlement Period (intervals of 30 min)")
+    plt.ylabel("Indicated Imbalance (MWh)")
+    plt.grid(True)
+    plt.legend()
+    plt.draw()
+    plt.pause(1)
+
+    while True:
+        time.sleep(SLEEP_TIME_SEC)
+        logger.debug("updating data")
+
+        current_time += half_hour
+        if IS_DEBUG:
+            df = df_complete[df_complete.PublishTime < current_time]
+        else:
+            df = get_data(current_time)
+
+        df_latest = get_most_recent_forecast(df)
+
+        previous_forecast.set_ydata(latest_forecast.get_ydata())
+        latest_forecast.set_ydata(df_latest.IndicatedImbalance)
+
+        plt.draw()
+        plt.pause(1)
+        plt.savefig(f"live_forecast_data_{current_time.strftime('%H%M%S')}.png")
+
+
+def get_random_date_str() -> str:
+    day = randint(10, 21)
+    return f"2025-11-{day}"
+
+def main():
+    settlement_date_str = get_random_date_str()
+    settlement_date: datetime = datetime.strptime(settlement_date_str, DATE_FORMAT)
+
+    if IS_DEBUG and os.path.isfile(DATA_FILE):
+        logger.debug("reading data from cache")
+        df = pd.read_csv(DATA_FILE)
+    else:
+        logger.debug("fetching data")
+        df: pd.DataFrame = get_data(settlement_date)
+        df.to_csv(DATA_FILE, index=False)
+    logger.info("cleanning data")
+    df = clean_data(df)
+    logger.info("generating forecast graph for Indicated Inbalance")
+    make_forecast_graph(df, settlement_date_str)
+
+    logger.info("starting live graph")
+    live_graph()
+
+
+if __name__ == "__main__":
+    main()
